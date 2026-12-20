@@ -43,7 +43,7 @@ function download() {
         <Bookmark :fill="work.favorite ? 'currentColor' : 'none'"/>{{ work.favorite ? '已收藏' : '收藏录音' }}
       </button>
     </div>
-    <Recording :file="work.audio"/>
+    <Recording :file="work.audio" @changed="emit('refresh')"/>
     <div v-for="q in task.questions" :key="q.key"><strong>{{ q.title }}</strong><p class="text">{{ work.answers[q.key] || '未填写' }}</p></div>
     <button class="link" @click="download"><Download/>下载问卷与反馈</button>
     <hr>

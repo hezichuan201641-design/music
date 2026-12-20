@@ -10,7 +10,7 @@ from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.cache import cache
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Count, Prefetch, Q
 from django.http import JsonResponse, Http404
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
@@ -154,7 +154,7 @@ def work_record(work, teacher, favorites):
     return {
         "id": work.id, "student": person(work.student), "submitted": work.submitted_at,
         "audio": attachment(work.file, "work", work.id), "answers": work.answers,
-        "favorite": teacher and work.id in favorites,
+        "favorite": teacher and work.id in favorites, "annotations": work.note_count,
         "feedback": [{"teacher": person(f.teacher), "content": f.content, "created": f.created_at}
                      for f in work.feedback.all()],
     }
@@ -165,7 +165,7 @@ def dashboard(request, space_id):
     member = membership(request.user, space_id)
     space, teacher = member.organization, member.is_admin
     data = {"id": space.id, "teacher": teacher, "tasks": []}
-    works = Submission.objects.select_related("student").prefetch_related(Prefetch(
+    works = Submission.objects.select_related("student").annotate(note_count=Count("annotation")).prefetch_related(Prefetch(
         "feedback", queryset=Feedback.objects.select_related("teacher").order_by("id")
     )).order_by("-id")
     favorites = set()
@@ -176,7 +176,7 @@ def dashboard(request, space_id):
         favorites = set(request.user.favorites.filter(assignment__course=space).values_list("id", flat=True))
     else:
         works = works.filter(student=request.user)
-    tasks = space.assignments.select_related("teacher").prefetch_related(
+    tasks = space.assignments.select_related("teacher").annotate(note_count=Count("annotation")).prefetch_related(
         Prefetch("submissions", queryset=works)
     ).order_by("-id")
     for task in tasks:
@@ -185,7 +185,7 @@ def dashboard(request, space_id):
             "created": task.created_at, "due": task.due_date, "teacher": person(task.teacher),
             "questions": task.questions, "score": attachment(task.score, "score", task.id),
             "audio": attachment(task.audio, "audio", task.id),
-            "works": [work_record(w, teacher, favorites) for w in task.submissions.all()],
+            "annotations": task.note_count, "works": [work_record(w, teacher, favorites) for w in task.submissions.all()],
         })
     return JsonResponse(data)
 

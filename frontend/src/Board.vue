@@ -104,7 +104,7 @@ function count(task) {
           <a :href="task.score.url + '?download'" class="link" download><Download/>下载谱例 · {{ task.score.name }}</a>
           <a v-if="!task.score.name.toLowerCase().endsWith('.pdf')" :href="task.score.url" target="_blank" rel="noopener"><img class="score" :src="task.score.url" alt="谱例"></a>
         </div>
-        <div v-if="task.audio"><h3>示范音频</h3><Recording :file="task.audio"/></div>
+        <div v-if="task.audio"><h3>示范音频</h3><Recording :file="task.audio" @changed="emit('refresh')"/></div>
       </section>
       <h2>{{ teacher ? '学生作业' : '我的提交' }} <small v-if="teacher">{{ count(task) }} / {{ students.length }} 人已提交</small></h2>
     </template>
@@ -142,6 +142,7 @@ function count(task) {
             <CalendarDays/>{{ row.task.due ? row.task.due + ' 截止' : '不限日期' }}
             <span v-if="row.task.score"><FileText/>谱例</span><span v-if="row.task.audio"><AudioLines/>示范音频</span>
           </small>
+          <small v-if="(row.work || row.task).annotations"><MessageCircle/>{{ (row.work || row.task).annotations }} 处片段批注</small>
         </span>
         <small v-if="teacher && !row.work" class="count"><ClipboardList/>{{ count(row.task) }}/{{ students.length }} 人提交</small>
         <span class="pill" :class="{ done: status(row) === '已反馈', pending: ['待提交','待反馈'].includes(status(row)) }">{{ status(row) }}</span>

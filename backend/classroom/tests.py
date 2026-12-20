@@ -203,6 +203,9 @@ class TeachingTests(TestCase):
             self.assertEqual(client.get(url).json()["threads"], [thread])
             part = client.get(voice, HTTP_RANGE="bytes=0-3")
             self.assertEqual(b"".join(part.streaming_content), b"RIFF")
+        task = self.student.get(self.url).json()["tasks"][0]
+        self.assertEqual([w["annotations"] for w in task["works"]], [0, 1])
+        self.assertEqual(self.other.get(self.url).json()["tasks"][0]["annotations"], 0)
         answer = {"parent": note["id"], "content": "明白了"}
         for client in (self.other, register("旁听者")):
             self.assertEqual(client.get(url).status_code, 404)
@@ -222,6 +225,7 @@ class TeachingTests(TestCase):
         self.other.post(url, {"start": 50, "end": 120, "content": "跟着呼吸"})
         threads = self.helper.get(url).json()["threads"]
         self.assertEqual(len(threads), 2)
+        self.assertEqual(self.student.get(self.url).json()["tasks"][0]["annotations"], 2)
         self.assertEqual(threads[0]["replies"][0]["content"], "弱起")
         outsider = register("其他空间")
         self.assertEqual(outsider.get(url).status_code, 404)

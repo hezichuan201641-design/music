@@ -13,5 +13,6 @@ urlpatterns = [
     path("api/spaces/<int:space_id>/tasks", views.publish),
     path("api/tasks/<int:task_id>/submit", views.submit),
     path("api/works/<int:work_id>/<str:action>", views.review),
+    path("api/files/<str:kind>/<int:pk>/annotations", views.annotations),
     path("api/files/<str:kind>/<int:pk>", views.files),
 ]

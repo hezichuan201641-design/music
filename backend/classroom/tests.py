@@ -11,11 +11,11 @@ from PIL import Image
 from .models import Assignment, Course, Submission
 
 
-def recording():
+def recording(seconds=1):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", ""))
-        wav.writeframes(b"\0\0" * 16000)
+        wav.writeframes(b"\0\0" * 16000 * seconds)
     return SimpleUploadedFile("练习.wav", buf.getvalue(), "audio/wav")
 
 
@@ -182,3 +182,73 @@ class TeachingTests(TestCase):
         self.assertEqual(result["user"]["name"], "学生甲")
         client.post("/api/account/logout", HTTP_X_CSRFTOKEN=result["csrf"])
         self.assertEqual(client.get(self.url).status_code, 401)
+
+    def test_private_annotations_and_replies(self):
+        url = f"/api/files/work/{self.upload()}/annotations"
+        other_url = f"/api/files/work/{self.upload()}/annotations"
+        payload = {"start": 20, "end": 930, "content": " 这里怎么衔接？ ", "teacher": "true"}
+        note = self.student.post(url, payload).json()["threads"][0]
+        self.assertEqual((note["start"], note["end"]), (20, 930))
+        self.assertEqual(note["author"]["name"], "学生甲")
+        self.assertFalse(note["teacher"])
+        self.assertTrue(note["created"])
+        reply = {"parent": note["id"], "voice": recording()}
+        thread = self.helper.post(url, reply).json()["threads"][0]
+        message = thread["replies"][0]
+        self.assertTrue(message["teacher"])
+        self.assertEqual(message["author"]["name"], "老师乙")
+        self.assertEqual(message["voiceMs"], 1000)
+        voice = message["voice"]["url"]
+        for client in (self.student, self.teacher, self.helper):
+            self.assertEqual(client.get(url).json()["threads"], [thread])
+            part = client.get(voice, HTTP_RANGE="bytes=0-3")
+            self.assertEqual(b"".join(part.streaming_content), b"RIFF")
+        answer = {"parent": note["id"], "content": "明白了"}
+        for client in (self.other, register("旁听者")):
+            self.assertEqual(client.get(url).status_code, 404)
+            self.assertEqual(client.post(url, payload).status_code, 404)
+            self.assertEqual(client.post(url, answer).status_code, 404)
+            self.assertEqual(client.get(voice + "?download").status_code, 404)
+        self.assertEqual(Client().get(voice).status_code, 401)
+        self.assertEqual(self.student.post(other_url, answer).status_code, 404)
+        self.assertEqual(self.teacher.post(url, dict(answer, parent=message["id"])).status_code, 404)
+        self.assertEqual(len(self.student.post(url, answer).json()["threads"][0]["replies"]), 2)
+
+    def test_shared_demo_annotations(self):
+        url = f"/api/files/audio/{Assignment.objects.get().pk}/annotations"
+        note = self.teacher.post(url, {"start": 0, "end": 1000, "voice": recording()}).json()["threads"][0]
+        self.assertEqual(self.other.get(note["voice"]["url"]).status_code, 200)
+        self.student.post(url, {"parent": note["id"], "content": "弱起"})
+        self.other.post(url, {"start": 50, "end": 120, "content": "跟着呼吸"})
+        threads = self.helper.get(url).json()["threads"]
+        self.assertEqual(len(threads), 2)
+        self.assertEqual(threads[0]["replies"][0]["content"], "弱起")
+        outsider = register("其他空间")
+        self.assertEqual(outsider.get(url).status_code, 404)
+        self.assertEqual(outsider.get(note["voice"]["url"]).status_code, 404)
+        self.assertEqual(outsider.post(url, {"parent": note["id"], "content": "x"}).status_code, 404)
+        task = self.teacher.post(self.url + "/tasks", {
+            "title": "无音频", "score": SimpleUploadedFile("谱例.pdf", b"%PDF-1.7")
+        }).json()["id"]
+        for kind in ("audio", "score", "voice"):
+            self.assertEqual(self.teacher.get(f"/api/files/{kind}/{task}/annotations").status_code, 404)
+
+    def test_annotation_validation(self):
+        url = f"/api/files/work/{self.upload()}/annotations"
+        video = io.BytesIO()
+        with av.open(video, "w", format="mp4") as container:
+            stream = container.add_stream("mpeg4", rate=24)
+            stream.width = stream.height = 32
+            container.mux(stream.encode(av.VideoFrame(32, 32, "yuv420p")))
+            container.mux(stream.encode())
+        for fields in [
+            {"start": -1}, {"start": "NaN"}, {"end": 0}, {"end": 1001}, {"start": 999},
+            {"content": "  "}, {"content": "x" * 4001}, {"voice": recording()},
+            {"content": "", "voice": SimpleUploadedFile("录音.webm", b"broken")},
+            {"content": "", "voice": SimpleUploadedFile("录音.mp4", video.getvalue())},
+            {"content": "", "voice": [recording(), recording()]},
+            {"content": "", "voice": recording(61)},
+        ]:
+            payload = {"start": 0, "end": 900, "content": "测试", **fields}
+            self.assertEqual(self.student.post(url, payload).status_code, 400, fields)
+        self.assertEqual(self.teacher.get(url).json()["threads"], [])

@@ -17,8 +17,8 @@ from django.shortcuts import get_object_or_404
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from .media import check_upload, serve
-from .models import Assignment, Course, Enrollment, Feedback, Submission, student_code, teacher_code
+from .media import check_upload, duration_ms, serve, voice_message
+from .models import Annotation, Assignment, Course, Enrollment, Feedback, Submission, student_code, teacher_code
 
 
 def endpoint(methods=("POST",), public=False):
@@ -245,20 +245,84 @@ def review(request, work_id, action):
     return JsonResponse({})
 
 
-@endpoint(["GET", "HEAD"])
-def files(request, kind, pk):
+def audio_target(user, kind, pk):
     if kind == "work":
         work = get_object_or_404(Submission.objects.select_related("assignment"), pk=pk)
-        member = membership(request.user, work.assignment.course_id)
-        if not member.is_admin and request.user.id != work.student_id:
+        member = membership(user, work.assignment.course_id)
+        if not member.is_admin and user.id != work.student_id:
             raise Http404
-        file = work.file
-    elif kind in ("score", "audio"):
+        return work.file, member, {"submission": work}
+    if kind == "audio":
+        task = get_object_or_404(Assignment, pk=pk)
+        member = membership(user, task.course_id)
+        if task.audio:
+            return task.audio, member, {"assignment": task}
+    raise Http404
+
+
+@endpoint(["GET", "HEAD"])
+def files(request, kind, pk):
+    if kind == "score":
         task = get_object_or_404(Assignment, pk=pk)
         membership(request.user, task.course_id)
-        file = getattr(task, kind)
+        file = task.score
+    elif kind == "voice":
+        note = get_object_or_404(Annotation.objects.select_related("parent"), pk=pk)
+        root = note.parent or note
+        if root.submission_id:
+            audio_target(request.user, "work", root.submission_id)
+        else:
+            audio_target(request.user, "audio", root.assignment_id)
+        file = note.voice
     else:
-        raise Http404
+        file, _, _ = audio_target(request.user, kind, pk)
     if not file:
         raise Http404
     return serve(request, file)
+
+
+def message_record(note):
+    return {
+        "id": note.id, "author": person(note.author), "teacher": note.is_teacher,
+        "created": note.created_at, "content": note.content,
+        "voice": attachment(note.voice, "voice", note.id), "voiceMs": note.voice_ms,
+    }
+
+
+def number(request, key):
+    value = request.POST.get(key, "")
+    if not value.isdecimal() or len(value) > 10:
+        raise ValidationError("请检查所选片段或批注编号。")
+    return int(value)
+
+
+@endpoint(["GET", "POST"])
+def annotations(request, kind, pk):
+    file, member, target = audio_target(request.user, kind, pk)
+    roots = Annotation.objects.filter(**target)
+    if request.method == "POST":
+        if "parent" in request.POST:
+            parent = get_object_or_404(roots, pk=number(request, "parent"))
+            target = {"parent": parent}
+        else:
+            start, end = number(request, "start"), number(request, "end")
+            if not start < end <= duration_ms(file):
+                raise ValidationError("请选择原音频时长内的有效片段。")
+            target.update(start_ms=start, end_ms=end)
+        content = field(request, "content", 4000, False)
+        voices = request.FILES.getlist("voice")
+        if (set(request.FILES) - {"voice"} or len(voices) > 1 or bool(content) == bool(voices)):
+            raise ValidationError("请填写文字或发送一条语音。")
+        if voices:
+            target["voice"], target["voice_ms"] = voice_message(voices[0])
+        Annotation.objects.create(**target, author=request.user, is_teacher=member.is_admin, content=content)
+
+    replies = Annotation.objects.select_related("author").order_by("id")
+    threads = roots.select_related("author").prefetch_related(
+        Prefetch("replies", queryset=replies)
+    ).order_by("start_ms", "id")
+    return JsonResponse({"threads": [
+        dict(message_record(note), start=note.start_ms, end=note.end_ms,
+             replies=[message_record(reply) for reply in note.replies.all()])
+        for note in threads
+    ]})

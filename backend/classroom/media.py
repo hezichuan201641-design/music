@@ -1,9 +1,13 @@
+import io
 import re
+import wave
+from itertools import chain
 from pathlib import Path
 
 import av
 from PIL import Image
 from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
 from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from django.utils.http import content_disposition_header
 
@@ -19,6 +23,49 @@ SCORES = {
 PIXEL_ERROR = "谱例图片超过 4000 万像素，请缩小图片尺寸后再上传。"
 
 
+def open_audio(file, *, voice=False):
+    formats = "mp3,wav,mov,flac,ogg" + (",matroska,webm" if voice else "")
+    return av.open(file, options={"format_whitelist": formats, "protocol_whitelist": ""})
+
+
+def duration_ms(file):
+    try:
+        with file.open("rb") as data, open_audio(data) as source:
+            stream = source.streams.audio[0]
+            if stream.duration:
+                return round(stream.duration * stream.time_base * 1000)
+            if source.duration:
+                return round(source.duration * 1000 / av.time_base)
+            return round(sum(frame.samples / frame.sample_rate for frame in source.decode(audio=0)) * 1000)
+    except (OSError, ValueError, IndexError, av.FFmpegError):
+        raise ValidationError("无法读取原音频时长。")
+
+
+def voice_message(file):
+    if not 0 < file.size <= 10 * 1024**2:
+        raise ValidationError("语音文件须为非空音频且不超过 10 MB。")
+    # Browser recorders produce different containers, sometimes without duration metadata.
+    rate = 24000
+    output = io.BytesIO()
+    try:
+        with open_audio(file, voice=True) as source, wave.open(output, "wb") as wav:
+            wav.setparams((1, 2, rate, 0, "NONE", ""))
+            if len(source.streams.audio) != 1 or source.streams.video:
+                raise ValidationError("请使用单音轨、无视频的语音文件。")
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
+            for frame in chain(source.decode(audio=0), [None]):
+                for chunk in resampler.resample(frame):
+                    if wav.getnframes() + chunk.samples > 60 * rate:
+                        raise ValidationError("语音留言最长 60 秒。")
+                    wav.writeframesraw(bytes(chunk.planes[0])[:chunk.samples * 2])
+            length = round(wav.getnframes() * 1000 / rate)
+            if length < 200:
+                raise ValidationError("语音太短，请重新录制。")
+    except (OSError, ValueError, EOFError, av.FFmpegError):
+        raise ValidationError("无法读取语音，请重新录制或选择可播放的音频。")
+    return ContentFile(output.getvalue(), name="语音留言.wav"), length
+
+
 def check_upload(file, audio):
     if not file or not 0 < file.size <= 100 * 1024**2 or len(file.name) > 180:
         raise ValidationError("请上传非空文件，大小不超过 100 MB，文件名不超过 180 个字符。")
@@ -28,9 +75,7 @@ def check_upload(file, audio):
             if ext not in AUDIO:
                 raise ValidationError("录音支持 MP3、WAV、M4A、FLAC 或 OGG。")
             # Restrict demuxers and protocols before probing untrusted media.
-            with av.open(file, options={
-                "format_whitelist": "mp3,wav,mov,flac,ogg", "protocol_whitelist": "",
-            }) as source:
+            with open_audio(file) as source:
                 if (AUDIO[ext][1] not in source.format.name.split(",")
                         or not source.streams.audio
                         or any(not stream.disposition & av.stream.Disposition.attached_pic

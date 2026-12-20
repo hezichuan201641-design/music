@@ -1,0 +1,5 @@
+Django~=5.2.0
+django-organizations>=2.5,<3
+gunicorn>=23
+av>=15
+pillow>=11

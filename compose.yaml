@@ -1,0 +1,27 @@
+name: heming
+services:
+  api:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}"
+      HTTPS: "${HTTPS:-0}"
+    volumes:
+      - classroom:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/api/health',timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+        restart: true
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8090}:80"
+volumes:
+  classroom:

@@ -1,0 +1,120 @@
+import io
+import json
+import tempfile
+import wave
+
+import av
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, TestCase
+
+from .models import Assignment, Course, Submission
+
+
+def recording():
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(b"\0\0" * 16000)
+    return SimpleUploadedFile("练习.wav", buf.getvalue(), "audio/wav")
+
+
+def register(name):
+    client = Client()
+    response = client.post("/api/account/register", {"name": name, "username": name, "password": "pass-1234"})
+    assert response.status_code == 200, response.content
+    return client
+
+
+class TeachingTests(TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(self.settings(MEDIA_ROOT=tmp.name, PASSWORD_HASHERS=[
+            "django.contrib.auth.hashers.MD5PasswordHasher"
+        ]))
+        self.teacher, self.helper, self.student, self.other = map(register, ("老师甲", "老师乙", "学生甲", "学生乙"))
+        self.teacher.post("/api/spaces/create", {"name": "合奏课"})
+        self.space = Course.objects.get()
+        self.url = f"/api/spaces/{self.space.pk}"
+        for client in (self.student, self.other, self.helper):
+            code = self.space.teacher_code if client == self.helper else self.space.student_code
+            self.assertEqual(client.post("/api/spaces/join", {"code": code, "teacher": "true"}).status_code, 200)
+        result = self.teacher.post(self.url + "/tasks", {"title": "二重奏", "audio": recording()})
+        self.assertEqual(result.status_code, 200, result.content)
+        self.submit = f"/api/tasks/{result.json()['id']}/submit"
+        self.answers = json.dumps({"plan": "轻一点", "idea": "听见另一个声部"})
+
+    def upload(self):
+        response = self.student.post(self.submit, {"audio": recording(), "answers": self.answers})
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()["id"]
+
+    def test_reviews_files_and_privacy(self):
+        pk = self.upload()
+        url = f"/api/works/{pk}"
+        file = f"/api/files/work/{pk}"
+        for client in (self.teacher, self.helper):
+            self.assertEqual(client.post(url + "/feedback", {"content": "放松手腕"}).status_code, 200)
+        self.helper.post(url + "/favorite", {"value": "true"})
+        def first(client):
+            return client.get(self.url).json()["tasks"][0]["works"][0]
+        self.assertTrue(first(self.helper)["favorite"])
+        self.assertFalse(first(self.teacher)["favorite"])
+        self.assertEqual(len(first(self.student)["feedback"]), 2)
+        self.assertEqual(first(self.teacher)["answers"]["plan"], "轻一点")
+        self.helper.post(url + "/favorite", {"value": "false"})
+        self.assertFalse(first(self.helper)["favorite"])
+        part = self.helper.get(file, HTTP_RANGE="bytes=1-3")
+        self.assertEqual(part.status_code, 206)
+        self.assertEqual(b"".join(part.streaming_content), b"IFF")
+        self.assertEqual(b"".join(self.student.get(file + "?download").streaming_content), recording().read())
+        self.assertEqual(self.other.get(file).status_code, 404)
+        self.assertEqual(Client().get(file).status_code, 401)
+        self.assertEqual(self.other.get(self.url).json()["tasks"][0]["works"], [])
+        self.assertNotIn("teacherCode", self.student.get(self.url).json())
+        self.assertEqual(self.student.post(url + "/feedback", {"content": "abc"}).status_code, 404)
+        self.assertEqual(self.student.post(self.url + "/tasks").status_code, 404)
+        self.assertEqual(self.teacher.post(self.submit).status_code, 404)
+        self.upload()
+        self.assertEqual(Submission.objects.count(), 2)
+
+    def test_membership_and_codes(self):
+        new = self.student.post("/api/spaces/create", {"name": "新课"}).json()["id"]
+        url = f"/api/spaces/{new}"
+        self.assertTrue(self.student.get(url).json()["teacher"])
+        self.assertEqual(self.teacher.get(url).status_code, 404)
+        self.assertEqual(self.student.get(url).json()["tasks"], [])
+        self.assertEqual(len(self.student.get("/api/session").json()["spaces"]), 2)
+        old = self.student.get(url).json()["studentCode"]
+        self.student.post(url + "/codes", {"role": "student"})
+        self.assertEqual(self.other.post("/api/spaces/join", {"code": old}).status_code, 400)
+        self.assertEqual(self.student.post("/api/spaces/join", {"code": self.space.teacher_code}).status_code, 400)
+        self.assertEqual(self.student.post(self.url + "/codes", {"role": "teacher"}).status_code, 404)
+
+    def test_media_and_form_validation(self):
+        self.assertEqual(self.teacher.post(self.url + "/tasks", {"title": "无附件"}).status_code, 400)
+        self.assertEqual(self.student.post(self.submit, {"answers": "{}","audio": recording()}).status_code, 400)
+        buf = io.BytesIO()
+        with av.open(buf, "w", format="mp4") as video:
+            stream = video.add_stream("mpeg4", rate=24)
+            stream.width = stream.height = 32
+            video.mux(stream.encode(av.VideoFrame(32, 32, "yuv420p")))
+            video.mux(stream.encode())
+        for filename, content in [("a.wav", b"fake"), ("x.m4a", buf.getvalue()), ("v.mp4", buf.getvalue())]:
+            response = self.student.post(self.submit, {"answers": self.answers,
+                                         "audio": SimpleUploadedFile(filename, content)})
+            self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(Submission.objects.exists())
+        self.assertEqual(self.teacher.post(self.url + "/tasks", {"title": "谱例",
+                         "score": SimpleUploadedFile("谱例.pdf", b"%PDF-1.7")}).status_code, 200)
+        self.assertEqual(Assignment.objects.count(), 2)
+
+    def test_csrf_and_session(self):
+        client = Client(enforce_csrf_checks=True)
+        data = {"username": "学生甲", "password": "pass-1234"}
+        self.assertEqual(client.post("/api/account/login", data).status_code, 403)
+        token = client.get("/api/session").json()["csrf"]
+        result = client.post("/api/account/login", data, HTTP_X_CSRFTOKEN=token).json()
+        self.assertEqual(result["user"]["name"], "学生甲")
+        client.post("/api/account/logout", HTTP_X_CSRFTOKEN=result["csrf"])
+        self.assertEqual(client.get(self.url).status_code, 401)

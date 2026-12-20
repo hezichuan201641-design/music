@@ -83,7 +83,9 @@ def account(request, action):
     if action == "logout":
         logout(request)
         return session_info(request)
-    username = field(request, "username", 40)
+    username = User.normalize_username(field(request, "username", 40))
+    if len(username) > 40:
+        raise ValidationError("账号不能超过 40 个字符。")
     password = request.POST.get("password", "")
     if not 8 <= len(password) <= 128 or not password.strip():
         raise ValidationError("密码长度为 8 到 128 位。")

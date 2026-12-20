@@ -28,7 +28,9 @@ def check_upload(file, audio):
                 "format_whitelist": "mp3,wav,mov,flac,ogg", "protocol_whitelist": "",
             }) as source:
                 if (AUDIO[ext][1] not in source.format.name.split(",")
-                        or not source.streams.audio or source.streams.video
+                        or not source.streams.audio
+                        or any(not stream.disposition & av.stream.Disposition.attached_pic
+                               for stream in source.streams.video)
                         or next(source.decode(audio=0), None) is None):
                     raise ValidationError("请上传可播放的纯音频文件，不能含视频轨道。")
         elif ext == ".pdf":

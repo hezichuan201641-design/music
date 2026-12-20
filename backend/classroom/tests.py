@@ -5,7 +5,8 @@ import wave
 
 import av
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
+from PIL import Image
 
 from .models import Assignment, Course, Submission
 
@@ -108,6 +109,38 @@ class TeachingTests(TestCase):
         self.assertEqual(self.teacher.post(self.url + "/tasks", {"title": "谱例",
                          "score": SimpleUploadedFile("谱例.pdf", b"%PDF-1.7")}).status_code, 200)
         self.assertEqual(Assignment.objects.count(), 2)
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1024)
+    def test_disk_uploads_score_and_audio(self):
+        picture = io.BytesIO()
+        Image.new("RGB", (80, 40), "white").save(picture, format="PNG")
+        response = self.teacher.post(self.url + "/tasks", {
+            "title": "器乐合奏", "audio": recording(),
+            "score": SimpleUploadedFile("曲谱.png", picture.getvalue()),
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        task = self.student.get(self.url).json()["tasks"][0]
+        for kind, expected in (("score", picture.getvalue()), ("audio", recording().read())):
+            url = task[kind]["url"]
+            self.assertEqual(b"".join(self.student.get(url).streaming_content), expected)
+            self.assertEqual(register("未加入" + kind).get(url).status_code, 404)
+        self.upload()
+
+    def test_frozen_questions_and_multiple_spaces(self):
+        from unittest.mock import patch
+        new_question = {"key": "new", "title": "新题目", "hint": "", "required": True}
+        with patch("classroom.questionnaire.QUESTIONS", [new_question]):
+            self.teacher.post(self.url + "/tasks", {"title": "新问卷", "audio": recording()})
+        new, old = self.student.get(self.url).json()["tasks"]
+        self.assertEqual(new["questions"], [new_question])
+        self.assertNotEqual(old["questions"], new["questions"])
+        self.upload()
+        self.teacher.post("/api/spaces/create", {"name": "第二个空间"})
+        second = Course.objects.exclude(pk=self.space.pk).get()
+        for user, code in ((self.helper, second.teacher_code), (self.student, second.student_code)):
+            self.assertEqual(user.post("/api/spaces/join", {"code": code}).status_code, 200)
+            self.assertEqual(len(user.get("/api/session").json()["spaces"]), 2)
+            self.assertEqual(user.get(f"/api/spaces/{second.pk}").json()["tasks"], [])
 
     def test_csrf_and_session(self):
         client = Client(enforce_csrf_checks=True)

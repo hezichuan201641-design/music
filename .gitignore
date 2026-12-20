@@ -7,3 +7,5 @@ node_modules/
 dist/
 .qa/
 heming-*.tar.gz
+
+*.m4a

@@ -110,6 +110,37 @@ class TeachingTests(TestCase):
                          "score": SimpleUploadedFile("谱例.pdf", b"%PDF-1.7")}).status_code, 200)
         self.assertEqual(Assignment.objects.count(), 2)
 
+    def test_jpeg_score_variants(self):
+        frame = Image.new("RGB", (32, 24), "white")
+        for fmt, names, options in [
+            ("MPO", ["相机.JPG", "多图.jpeg", "照片.mpo"], {"save_all": True, "append_images": [frame]}),
+            ("JPEG", ["扫描.jpg", "渐进.JPEG", "曲谱.jfif", "曲谱.jpe"], {"progressive": True}),
+        ]:
+            buf = io.BytesIO()
+            frame.save(buf, format=fmt, **options)
+            with Image.open(buf) as image:
+                self.assertEqual(image.format, fmt)
+            for name in names:
+                with self.subTest(name=name):
+                    response = self.teacher.post(self.url + "/tasks", {
+                        "title": "照片谱例", "score": SimpleUploadedFile(name, buf.getvalue()),
+                    })
+                    self.assertEqual(response.status_code, 200, response.content)
+                    url = f"/api/files/score/{response.json()['id']}"
+                    preview = self.student.get(url)
+                    self.assertEqual(preview["Content-Type"], "image/jpeg")
+                    self.assertEqual(b"".join(preview.streaming_content), buf.getvalue())
+
+    def test_invalid_score_images(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 24)).save(buf, format="PNG")
+        for name, data in [("错误.jpg", buf.getvalue()), ("伪装.JPG", b"not a picture")]:
+            response = self.teacher.post(self.url + "/tasks", {
+                "title": "图片格式错误", "score": SimpleUploadedFile(name, data),
+            })
+            self.assertEqual(response.status_code, 400)
+        self.assertEqual(Assignment.objects.count(), 1)
+
     @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1024)
     def test_disk_uploads_score_and_audio(self):
         picture = io.BytesIO()

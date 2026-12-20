@@ -12,7 +12,11 @@ AUDIO = {
     ".m4a": ("audio/mp4", "mov"), ".flac": ("audio/flac", "flac"),
     ".ogg": ("audio/ogg", "ogg"),
 }
-SCORES = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".pdf": "PDF"}
+SCORES = {
+    ".jpg": "JPEG", ".jpeg": "JPEG", ".jpe": "JPEG", ".jfif": "JPEG", ".mpo": "JPEG",
+    ".png": "PNG", ".pdf": "PDF",
+}
+PIXEL_ERROR = "谱例图片超过 4000 万像素，请缩小图片尺寸后再上传。"
 
 
 def check_upload(file, audio):
@@ -37,13 +41,21 @@ def check_upload(file, audio):
             if not file.read(5) == b"%PDF-":
                 raise ValidationError("谱例不是有效的 PDF。")
         elif ext in SCORES:
-            with Image.open(file, formats=["PNG", "JPEG"]) as image:
-                if image.format != SCORES[ext] or image.width * image.height > 40_000_000:
-                    raise ValidationError("请检查谱例的图片格式和分辨率。")
-                image.verify()
+            # Pillow's JPEG decoder can return MPO for multi-image camera JPEGs.
+            with Image.open(file, formats=[SCORES[ext]]) as image:
+                if image.width * image.height > 40_000_000:
+                    raise ValidationError(PIXEL_ERROR)
+                if SCORES[ext] == "JPEG":
+                    # JPEG verify() alone does not decode the primary image.
+                    image.draft("RGB", (1024, 1024))
+                    image.load()
+                else:
+                    image.verify()
         else:
             raise ValidationError("谱例支持 PDF、JPG 或 PNG。")
-    except (OSError, ValueError, EOFError, SyntaxError, Image.DecompressionBombError, av.FFmpegError):
+    except Image.DecompressionBombError:
+        raise ValidationError(PIXEL_ERROR)
+    except (OSError, ValueError, EOFError, SyntaxError, av.FFmpegError):
         raise ValidationError("无法读取文件，请确认格式与扩展名一致，且文件未损坏。")
     finally:
         file.seek(0)

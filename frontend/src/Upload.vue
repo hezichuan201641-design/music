@@ -7,7 +7,7 @@ const file = defineModel()
 const input = ref()
 const problem = ref('')
 const preview = ref('')
-const formats = computed(() => props.score ? '.pdf,.png,.jpg,.jpeg' : '.mp3,.wav,.m4a,.ogg,.flac')
+const formats = computed(() => props.score ? '.pdf,.png,.jpg,.jpeg,.jfif,.jpe,.mpo' : '.mp3,.wav,.m4a,.ogg,.flac')
 watch(file, (value, old, onCleanup) => {
   preview.value = value ? URL.createObjectURL(value) : ''
   const url = preview.value
@@ -32,7 +32,7 @@ function choose(value) {
       <label>
         <input ref="input" type="file" :aria-label="title" :accept="formats" @change="choose($event.target.files[0])">
         <FileImage v-if="score"/><FileMusic v-else/>
-        <span>{{ file?.name || '点击选择或拖入文件' }}<small>{{ file ? '点击更换文件' : (score ? 'PDF、JPG、PNG' : 'MP3、WAV、M4A、OGG、FLAC') + ' · 最大 100 MB' }}</small></span>
+        <span>{{ file?.name || '点击选择或拖入文件' }}<small>{{ file ? '点击更换文件' : (score ? 'PDF、PNG、JPG/JPEG（含 JFIF、JPE、MPO） · 图片最多 4000 万像素' : 'MP3、WAV、M4A、OGG、FLAC') + ' · 最大 100 MB' }}</small></span>
       </label>
       <button v-if="file" class="icon" type="button" aria-label="清除文件" @click="choose(null)"><X/></button>
     </div>
